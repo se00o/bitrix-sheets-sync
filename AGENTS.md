@@ -24,9 +24,10 @@
 3. **Режим цен (`price_mode`):**
    - Проверь, установлен ли модуль `catalog` и является ли `iblock_id` торговым каталогом (`b_catalog_iblock`).
    - Оставь `'price_mode' => 'auto'` (или задай явно `'catalog'` / `'properties'`).
-4. **Коды свойств в `field_map`:**
+4. **Коды свойств в `field_map` и формат `stock_values`:**
    - Проверь реальные символьные коды артикула (`ARTICLE` / `ARTNUMBER` / `CML2_ARTICLE`), цены (`PRICE`), старой цены (`OLD_PRICE`) и наличия (`IN_STOCK`).
    - Если каких-то свойств нет — укажи реальные коды сайта в `field_map` (пустые или отсутствующие модуль пропустит сам).
+   - **Важно для режима `'properties'`:** проверь в БД реальные хранимые значения свойства наличия (`b_iblock_element_property` / `b_iblock_property_enum`). Если шаблон сайта проверяет коды `'Y'` / `'N'` / `'O'` в строковом свойстве `IN_STOCK`, обязательно укажи `'stock_values' => ['yes' => 'Y', 'no' => 'N', 'order' => 'O']` в `config.php`, чтобы не сломать отображение наличия на витрине!
 
 ### Шаг 2. Копирование серверной части
 1. Скопируй каталог `bitrix/local/api/sheets-sync/` в `<project_root>/local/api/sheets-sync/` (сохраняя `.htaccess`, `index.php`, `config.example.php`, `src/`).

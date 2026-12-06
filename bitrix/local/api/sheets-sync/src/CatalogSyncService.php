@@ -13,7 +13,7 @@ if (!defined('B_PROLOG_INCLUDED') || B_PROLOG_INCLUDED !== true) {
  */
 final class CatalogSyncService
 {
-    private const MODULE_VERSION = '1.0.0';
+    private const MODULE_VERSION = '1.0.1';
 
     private Config $config;
     private int $iblockId;
@@ -122,7 +122,10 @@ final class CatalogSyncService
         $page = max(1, $page);
         $limit = max(1, min(500, $limit));
 
-        $filter = ['IBLOCK_ID' => $this->iblockId];
+        $filter = [
+            'IBLOCK_ID' => $this->iblockId,
+            'CHECK_PERMISSIONS' => 'N',
+        ];
         if ($activeOnly) {
             $filter['ACTIVE'] = 'Y';
         }
@@ -140,13 +143,13 @@ final class CatalogSyncService
             $filter,
             false,
             ['nPageSize' => $limit, 'iNumPage' => $page],
-            ['ID', 'IBLOCK_ID', 'NAME', 'CODE', 'ACTIVE', 'IBLOCK_SECTION_ID', 'DETAIL_PAGE_URL']
+            ['ID', 'IBLOCK_ID', 'IBLOCK_TYPE_ID', 'IBLOCK_CODE', 'EXTERNAL_ID', 'LANG_DIR', 'NAME', 'CODE', 'ACTIVE', 'IBLOCK_SECTION_ID', 'DETAIL_PAGE_URL']
         );
 
         $items = [];
         while ($ob = $dbRes->GetNextElement()) {
             $fields = $ob->GetFields();
-            $props = $ob->GetProperties();
+            $props = array_change_key_case($ob->GetProperties(), CASE_UPPER);
             $id = (int)$fields['ID'];
 
             $sectionId = (int)($fields['IBLOCK_SECTION_ID'] ?? 0);
@@ -155,18 +158,18 @@ final class CatalogSyncService
                 $sectionPath = (string)$sectionsIndex['by_id'][$sectionId]['path'];
             }
 
-            $detailUrl = (string)($fields['DETAIL_PAGE_URL'] ?? '');
-            if ($detailUrl !== '' && class_exists('\CIBlock')) {
+            $detailUrl = (string)($fields['~DETAIL_PAGE_URL'] ?? $fields['DETAIL_PAGE_URL'] ?? '');
+            if ($detailUrl !== '' && strpos($detailUrl, '#') !== false && class_exists('\CIBlock')) {
                 $detailUrl = (string)\CIBlock::ReplaceDetailUrl($detailUrl, $fields, true, 'E');
             }
             if ($detailUrl !== '' && strpos($detailUrl, 'http') !== 0 && $siteUrl !== '') {
                 $detailUrl = $siteUrl . '/' . ltrim($detailUrl, '/');
             }
 
-            $articleCode = (string)($fieldMap['article'] ?? 'ARTICLE');
-            $priceCode = (string)($fieldMap['price'] ?? 'PRICE');
-            $oldPriceCode = (string)($fieldMap['old_price'] ?? 'OLD_PRICE');
-            $stockCode = (string)($fieldMap['in_stock'] ?? 'IN_STOCK');
+            $articleCode = strtoupper(trim((string)($fieldMap['article'] ?? 'ARTICLE')));
+            $priceCode = strtoupper(trim((string)($fieldMap['price'] ?? 'PRICE')));
+            $oldPriceCode = strtoupper(trim((string)($fieldMap['old_price'] ?? 'OLD_PRICE')));
+            $stockCode = strtoupper(trim((string)($fieldMap['in_stock'] ?? 'IN_STOCK')));
 
             $article = $this->readPropAsString($props, $articleCode);
             $oldPrice = $this->readPropAsNumberOrString($props, $oldPriceCode);
@@ -184,14 +187,14 @@ final class CatalogSyncService
 
             $specs = [];
             foreach ($specColumns as $spec) {
-                $code = (string)$spec['code'];
+                $code = strtoupper((string)$spec['code']);
                 $specs[$code] = $this->readPropAsString($props, $code);
             }
 
             $items[] = [
                 'id' => $id,
                 'article' => $article,
-                'name' => (string)$fields['NAME'],
+                'name' => (string)($fields['~NAME'] ?? $fields['NAME'] ?? ''),
                 'section' => $sectionPath,
                 'url' => $detailUrl,
                 'active' => ((string)$fields['ACTIVE'] === 'Y') ? 'Да' : 'Нет',
@@ -236,7 +239,7 @@ final class CatalogSyncService
 
         $dbEl = \CIBlockElement::GetList(
             [],
-            ['IBLOCK_ID' => $this->iblockId, 'ID' => $elementId],
+            ['IBLOCK_ID' => $this->iblockId, 'ID' => $elementId, 'CHECK_PERMISSIONS' => 'N'],
             false,
             false,
             ['ID', 'NAME', 'ACTIVE', 'IBLOCK_SECTION_ID', 'CODE', 'DETAIL_PAGE_URL']
@@ -278,12 +281,12 @@ final class CatalogSyncService
                 return [
                     'id' => $elementId,
                     'status' => 'error',
-                    'message' => 'Ошибка обновления элемента: ' . (string)$el->LAST_ERROR,
+                    'message' => 'Ошибка обновления элемента: ' . $this->cleanBitrixError((string)$el->LAST_ERROR),
                 ];
             }
         }
 
-        $updatedProps = $this->applyPropertiesAndCatalog($elementId, $item);
+        $updatedProps = $this->applyPropertiesAndCatalog($elementId, $item, false);
 
         if ($flushCache) {
             $this->invalidateCache($elementId);
@@ -345,11 +348,11 @@ final class CatalogSyncService
         if ($newId <= 0) {
             return [
                 'status' => 'error',
-                'message' => 'Ошибка создания карточки в Битрикс: ' . (string)$el->LAST_ERROR,
+                'message' => 'Ошибка создания карточки в Битрикс: ' . $this->cleanBitrixError((string)$el->LAST_ERROR),
             ];
         }
 
-        $this->applyPropertiesAndCatalog($newId, $item);
+        $this->applyPropertiesAndCatalog($newId, $item, true);
 
         if ($flushCache) {
             $this->invalidateCache($newId);
@@ -411,7 +414,7 @@ final class CatalogSyncService
 
         $dbEl = \CIBlockElement::GetList(
             [],
-            ['IBLOCK_ID' => $this->iblockId, 'ID' => $elementId],
+            ['IBLOCK_ID' => $this->iblockId, 'ID' => $elementId, 'CHECK_PERMISSIONS' => 'N'],
             false,
             false,
             ['ID', 'NAME', 'ACTIVE']
@@ -427,7 +430,7 @@ final class CatalogSyncService
             return [
                 'id' => $elementId,
                 'status' => 'error',
-                'message' => 'Ошибка изменения активности: ' . (string)$el->LAST_ERROR,
+                'message' => 'Ошибка изменения активности: ' . $this->cleanBitrixError((string)$el->LAST_ERROR),
             ];
         }
 
@@ -456,7 +459,7 @@ final class CatalogSyncService
 
         $dbEl = \CIBlockElement::GetList(
             [],
-            ['IBLOCK_ID' => $this->iblockId, 'ID' => $elementId],
+            ['IBLOCK_ID' => $this->iblockId, 'ID' => $elementId, 'CHECK_PERMISSIONS' => 'N'],
             false,
             false,
             ['ID', 'NAME']
@@ -489,28 +492,33 @@ final class CatalogSyncService
      * @param array<string, mixed> $item
      * @return array<int, string> Список обновлённых полей/свойств
      */
-    private function applyPropertiesAndCatalog(int $elementId, array $item): array
+    private function applyPropertiesAndCatalog(int $elementId, array $item, bool $isCreate = false): array
     {
         $propsMeta = $this->getIblockPropertiesByCode();
         $fieldMap = $this->config->getFieldMap();
-        $propValues = [];
+        // Ключ массива — числовой ID свойства: в реальном Bitrix SetPropertyValuesEx поиск по CODE регистрозависим,
+        // а по числовому ID работает всегда для любых кодов (price / Price / PRICE).
+        $propValuesById = [];
         $updatedKeys = [];
 
-        $articleCode = strtoupper((string)($fieldMap['article'] ?? 'ARTICLE'));
-        $priceCode = strtoupper((string)($fieldMap['price'] ?? 'PRICE'));
-        $oldPriceCode = strtoupper((string)($fieldMap['old_price'] ?? 'OLD_PRICE'));
-        $stockCode = strtoupper((string)($fieldMap['in_stock'] ?? 'IN_STOCK'));
+        $articleCode = strtoupper(trim((string)($fieldMap['article'] ?? 'ARTICLE')));
+        $priceCode = strtoupper(trim((string)($fieldMap['price'] ?? 'PRICE')));
+        $oldPriceCode = strtoupper(trim((string)($fieldMap['old_price'] ?? 'OLD_PRICE')));
+        $stockCode = strtoupper(trim((string)($fieldMap['in_stock'] ?? 'IN_STOCK')));
 
         if (array_key_exists('article', $item) && $articleCode !== '' && isset($propsMeta[$articleCode])) {
-            $propValues[$articleCode] = $this->preparePropertyValue(
-                $propsMeta[$articleCode],
-                trim((string)$item['article'])
-            );
+            $meta = $propsMeta[$articleCode];
+            $propValuesById[(int)$meta['ID']] = $this->preparePropertyValue($meta, trim((string)$item['article']));
+            $updatedKeys[] = $articleCode;
         }
 
         if (array_key_exists('old_price', $item) && $oldPriceCode !== '' && isset($propsMeta[$oldPriceCode])) {
-            $propValues[$oldPriceCode] = $this->sanitizePrice($item['old_price']);
+            $meta = $propsMeta[$oldPriceCode];
+            $propValuesById[(int)$meta['ID']] = $this->sanitizePrice($item['old_price']);
+            $updatedKeys[] = $oldPriceCode;
         }
+
+        $hasNonEmptyStock = array_key_exists('in_stock', $item) && trim((string)$item['in_stock']) !== '';
 
         if ($this->priceMode === 'catalog') {
             if (array_key_exists('price', $item)) {
@@ -520,32 +528,40 @@ final class CatalogSyncService
 
                 // Если в ИБ дополнительно заведено свойство цены для сортировок — синхронизируем и его
                 if ($priceCode !== '' && isset($propsMeta[$priceCode])) {
-                    $propValues[$priceCode] = $cleanPrice;
+                    $propValuesById[(int)$propsMeta[$priceCode]['ID']] = $cleanPrice;
+                    $updatedKeys[] = $priceCode;
                 }
             }
 
-            if (array_key_exists('in_stock', $item)) {
-                $this->writeCatalogStock($elementId, $item['in_stock']);
+            if ($hasNonEmptyStock || $isCreate) {
+                $stockInput = $hasNonEmptyStock ? $item['in_stock'] : 'В наличии';
+                $this->writeCatalogStock($elementId, $stockInput);
                 $updatedKeys[] = 'CATALOG_QUANTITY';
 
                 if ($stockCode !== '' && isset($propsMeta[$stockCode])) {
-                    $propValues[$stockCode] = $this->preparePropertyValue(
-                        $propsMeta[$stockCode],
-                        $this->mapStockForProperty($propsMeta[$stockCode], $item['in_stock'])
+                    $meta = $propsMeta[$stockCode];
+                    $propValuesById[(int)$meta['ID']] = $this->preparePropertyValue(
+                        $meta,
+                        $this->mapStockForProperty($meta, $stockInput)
                     );
+                    $updatedKeys[] = $stockCode;
                 }
             } else {
                 $this->ensureCatalogProductExists($elementId);
             }
         } else {
             if (array_key_exists('price', $item) && $priceCode !== '' && isset($propsMeta[$priceCode])) {
-                $propValues[$priceCode] = $this->sanitizePrice($item['price']);
+                $propValuesById[(int)$propsMeta[$priceCode]['ID']] = $this->sanitizePrice($item['price']);
+                $updatedKeys[] = $priceCode;
             }
-            if (array_key_exists('in_stock', $item) && $stockCode !== '' && isset($propsMeta[$stockCode])) {
-                $propValues[$stockCode] = $this->preparePropertyValue(
-                    $propsMeta[$stockCode],
-                    $this->mapStockForProperty($propsMeta[$stockCode], $item['in_stock'])
+            if (($hasNonEmptyStock || $isCreate) && $stockCode !== '' && isset($propsMeta[$stockCode])) {
+                $meta = $propsMeta[$stockCode];
+                $stockInput = $hasNonEmptyStock ? $item['in_stock'] : 'В наличии';
+                $propValuesById[(int)$meta['ID']] = $this->preparePropertyValue(
+                    $meta,
+                    $this->mapStockForProperty($meta, $stockInput)
                 );
+                $updatedKeys[] = $stockCode;
             }
         }
 
@@ -561,13 +577,14 @@ final class CatalogSyncService
                 if (!isset($allowedSpecs[$code]) || !isset($propsMeta[$code])) {
                     continue;
                 }
-                $propValues[$code] = $this->preparePropertyValue($propsMeta[$code], $rawVal);
+                $meta = $propsMeta[$code];
+                $propValuesById[(int)$meta['ID']] = $this->preparePropertyValue($meta, $rawVal);
+                $updatedKeys[] = $code;
             }
         }
 
-        if (!empty($propValues)) {
-            \CIBlockElement::SetPropertyValuesEx($elementId, $this->iblockId, $propValues);
-            $updatedKeys = array_merge($updatedKeys, array_keys($propValues));
+        if (!empty($propValuesById)) {
+            \CIBlockElement::SetPropertyValuesEx($elementId, $this->iblockId, $propValuesById);
         }
 
         return array_values(array_unique($updatedKeys));
@@ -995,7 +1012,7 @@ final class CatalogSyncService
 
         $dbSec = \CIBlockSection::GetList(
             ['LEFT_MARGIN' => 'ASC', 'SORT' => 'ASC', 'ID' => 'ASC'],
-            ['IBLOCK_ID' => $this->iblockId],
+            ['IBLOCK_ID' => $this->iblockId, 'CHECK_PERMISSIONS' => 'N'],
             false,
             ['ID', 'NAME', 'CODE', 'DEPTH_LEVEL', 'IBLOCK_SECTION_ID']
         );
@@ -1123,7 +1140,7 @@ final class CatalogSyncService
         $props = [];
         $dbProps = \CIBlockProperty::GetList(
             ['SORT' => 'ASC', 'ID' => 'ASC'],
-            ['IBLOCK_ID' => $this->iblockId, 'ACTIVE' => 'Y']
+            ['IBLOCK_ID' => $this->iblockId, 'ACTIVE' => 'Y', 'CHECK_PERMISSIONS' => 'N']
         );
 
         while ($prop = $dbProps->Fetch()) {
@@ -1153,10 +1170,15 @@ final class CatalogSyncService
      */
     private function readPropAsString(array $props, string $code): string
     {
-        if ($code === '' || !isset($props[$code])) {
+        $key = strtoupper(trim($code));
+        if ($key === '' || !isset($props[$key])) {
             return '';
         }
-        $val = $props[$code]['VALUE'] ?? '';
+        // Используем сырое ~VALUE (без htmlspecialcharsEx и без NumberFormat с пробелами)
+        $val = array_key_exists('~VALUE', $props[$key]) ? $props[$key]['~VALUE'] : ($props[$key]['VALUE'] ?? '');
+        if ($val === false || $val === null) {
+            return '';
+        }
         if (is_array($val)) {
             $flat = array_filter(array_map('strval', $val), static fn(string $v): bool => trim($v) !== '');
             return implode('; ', $flat);
@@ -1220,7 +1242,7 @@ final class CatalogSyncService
         while (true) {
             $dbCheck = \CIBlockElement::GetList(
                 [],
-                ['IBLOCK_ID' => $this->iblockId, '=CODE' => $code],
+                ['IBLOCK_ID' => $this->iblockId, '=CODE' => $code, 'CHECK_PERMISSIONS' => 'N'],
                 false,
                 false,
                 ['ID']
@@ -1265,17 +1287,20 @@ final class CatalogSyncService
     {
         $dbEl = \CIBlockElement::GetList(
             [],
-            ['IBLOCK_ID' => $this->iblockId, 'ID' => $elementId],
+            ['IBLOCK_ID' => $this->iblockId, 'ID' => $elementId, 'CHECK_PERMISSIONS' => 'N'],
             false,
             false,
-            ['ID', 'IBLOCK_ID', 'CODE', 'IBLOCK_SECTION_ID', 'DETAIL_PAGE_URL']
+            ['ID', 'IBLOCK_ID', 'IBLOCK_TYPE_ID', 'IBLOCK_CODE', 'EXTERNAL_ID', 'LANG_DIR', 'CODE', 'IBLOCK_SECTION_ID', 'DETAIL_PAGE_URL']
         );
         $fields = $dbEl->GetNext();
         if (!$fields) {
             return '';
         }
 
-        $url = (string)($fields['DETAIL_PAGE_URL'] ?? '');
+        $url = (string)($fields['~DETAIL_PAGE_URL'] ?? $fields['DETAIL_PAGE_URL'] ?? '');
+        if ($url !== '' && strpos($url, '#') !== false && class_exists('\CIBlock')) {
+            $url = (string)\CIBlock::ReplaceDetailUrl($url, $fields, true, 'E');
+        }
         $siteUrl = $this->config->getSiteUrl();
         if ($url !== '' && strpos($url, 'http') !== 0 && $siteUrl !== '') {
             $url = $siteUrl . '/' . ltrim($url, '/');
@@ -1314,7 +1339,7 @@ final class CatalogSyncService
         if ($iblockId <= 0) {
             return null;
         }
-        $dbRes = \CIBlock::GetList([], ['ID' => $iblockId]);
+        $dbRes = \CIBlock::GetList([], ['ID' => $iblockId, 'CHECK_PERMISSIONS' => 'N']);
         $row = $dbRes->Fetch();
         return is_array($row) ? $row : null;
     }
@@ -1341,10 +1366,10 @@ final class CatalogSyncService
     private function listAvailableIblocks(): array
     {
         $list = [];
-        $dbRes = \CIBlock::GetList(['ID' => 'ASC'], []);
+        $dbRes = \CIBlock::GetList(['ID' => 'ASC'], ['CHECK_PERMISSIONS' => 'N']);
         while ($row = $dbRes->Fetch()) {
             $id = (int)$row['ID'];
-            $count = (int)\CIBlockElement::GetList([], ['IBLOCK_ID' => $id], [], false);
+            $count = (int)\CIBlockElement::GetList([], ['IBLOCK_ID' => $id, 'CHECK_PERMISSIONS' => 'N'], [], false);
             $list[] = [
                 'id' => $id,
                 'name' => (string)$row['NAME'],
@@ -1358,16 +1383,23 @@ final class CatalogSyncService
 
     private function countSections(): int
     {
-        return (int)\CIBlockSection::GetCount(['IBLOCK_ID' => $this->iblockId]);
+        return (int)\CIBlockSection::GetCount(['IBLOCK_ID' => $this->iblockId, 'CHECK_PERMISSIONS' => 'N']);
     }
 
     private function countElements(bool $activeOnly = false): int
     {
-        $filter = ['IBLOCK_ID' => $this->iblockId];
+        $filter = ['IBLOCK_ID' => $this->iblockId, 'CHECK_PERMISSIONS' => 'N'];
         if ($activeOnly) {
             $filter['ACTIVE'] = 'Y';
         }
         return (int)\CIBlockElement::GetList([], $filter, [], false);
+    }
+
+    private function cleanBitrixError(string $err): string
+    {
+        $replaced = str_replace(['<br>', '<br/>', '<br />', '<BR>', '<BR/>'], '; ', $err);
+        $plain = strip_tags($replaced);
+        return trim($plain, "; \t\n\r");
     }
 
     private function toLower(string $value): string

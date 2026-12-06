@@ -1,7 +1,7 @@
 /**
  * ============================================================================
  * bitrix-sheets-sync — Двусторонняя синхронизация 1С-Битрикс <-> Google Таблицы
- * Версия: 1.0.0
+ * Версия: 1.0.1
  * Лицензия: MIT
  * ============================================================================
  *
@@ -170,10 +170,24 @@ function apiRequest(action, payloadObj) {
   }
 
   if (httpCode >= 400 || json.status === 'error') {
-    throw new Error((json && json.message) ? json.message : ('Ошибка HTTP ' + httpCode));
+    const errMsg = (json && json.message)
+      || (json && json.results && json.results[0] && json.results[0].message)
+      || ('Ошибка HTTP ' + httpCode);
+    throw new Error(errMsg);
   }
 
   return json;
+}
+
+/**
+ * Безопасно нормализует значение ячейки перед отправкой в JSON (защищает от Date -> ISO UTC).
+ */
+function normalizeCellValue(val, timezone) {
+  if (val === undefined || val === null) return '';
+  if (Object.prototype.toString.call(val) === '[object Date]') {
+    return Utilities.formatDate(val, timezone || DEFAULT_CONFIG.TIMEZONE, 'dd.MM.yyyy');
+  }
+  return val;
 }
 
 // ============================================================================
@@ -221,6 +235,13 @@ function openSettingsModal() {
     <div id="resultBox" class="status"></div>
 
     <script>
+      function escHtml(s) {
+        return String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
       function submitSettings() {
         var btn = document.getElementById('btnSave');
         var box = document.getElementById('resultBox');
@@ -235,28 +256,28 @@ function openSettingsModal() {
             btn.textContent = 'Сохранить и проверить связь';
             if (!res.ok) {
               box.className = 'status err';
-              box.innerHTML = '<b>Ошибка:</b> ' + res.message;
+              box.innerHTML = '<b>Ошибка:</b> ' + escHtml(res.message);
               return;
             }
             if (res.needs_iblock_setup) {
               box.className = 'status warn';
               var rows = (res.available_iblocks || []).map(function(ib) {
-                return '<tr><td><b>' + ib.id + '</b></td><td>' + ib.name + '</td><td>' + (ib.code || '') + '</td><td>' + ib.elements_count + '</td></tr>';
+                return '<tr><td><b>' + escHtml(ib.id) + '</b></td><td>' + escHtml(ib.name) + '</td><td>' + escHtml(ib.code || '') + '</td><td>' + escHtml(ib.elements_count) + '</td></tr>';
               }).join('');
-              box.innerHTML = '<b>Связь есть!</b> ' + res.message +
+              box.innerHTML = '<b>Связь есть!</b> ' + escHtml(res.message) +
                 (rows ? '<table><tr><th>ID</th><th>Название ИБ</th><th>Код</th><th>Элементов</th></tr>' + rows + '</table>' : '');
               return;
             }
             box.className = 'status ok';
-            box.innerHTML = '<b>✓ Успешно!</b> ' + res.message +
-              '<br>Разделов: ' + res.sections_count + ' | Товаров: ' + res.elements_count +
+            box.innerHTML = '<b>✓ Успешно!</b> ' + escHtml(res.message) +
+              '<br>Разделов: ' + escHtml(res.sections_count) + ' | Товаров: ' + escHtml(res.elements_count) +
               '<br><br>Теперь закройте окно и нажмите <b>«📥 Загрузить каталог с сайта»</b>.';
           })
           .withFailureHandler(function(err) {
             btn.disabled = false;
             btn.textContent = 'Сохранить и проверить связь';
             box.className = 'status err';
-            box.innerHTML = '<b>Сбой:</b> ' + err.message;
+            box.innerHTML = '<b>Сбой:</b> ' + escHtml(err.message);
           })
           .saveAndTestConnection(
             document.getElementById('apiUrl').value,
@@ -349,10 +370,24 @@ function pullCatalogFromSite() {
     page++;
   } while (page <= totalPages);
 
-  // Очищаем лист и записываем шапку
+  // Очищаем лист, старые форматы и старые выпадающие списки
   mainSheet.clearContents();
   mainSheet.clearFormats();
+  const maxR = Math.max(mainSheet.getMaxRows ? mainSheet.getMaxRows() : 100, 2);
+  const maxC = Math.max(mainSheet.getMaxColumns ? mainSheet.getMaxColumns() : totalCols, totalCols);
+  mainSheet.getRange(1, 1, maxR, maxC).clearDataValidations();
+
   mainSheet.getRange(1, 1, 1, totalCols).setValues([headers]);
+
+  const targetDataRows = Math.max(allItems.length + 50, 100);
+  // Задаём текстовый формат '@' ДО записи значений, чтобы Google Sheets не съедал
+  // ведущие нули артикулов ('00125' -> 125) и не превращал '10-05' в дату
+  mainSheet.getRange(2, 2, targetDataRows, 1).setNumberFormat('@');
+  for (let i = 0; i < specCols.length; i++) {
+    if (specCols[i].property_type === 'S') {
+      mainSheet.getRange(2, 10 + i, targetDataRows, 1).setNumberFormat('@');
+    }
+  }
 
   const nowStr = Utilities.formatDate(new Date(), cfg.TIMEZONE, 'dd.MM.yyyy HH:mm:ss');
   const rows = allItems.map(function(item) {
@@ -383,8 +418,12 @@ function pullCatalogFromSite() {
     }
   }
 
-  formatMainSheet(mainSheet, schema, Math.max(rows.length + 50, 100));
+  formatMainSheet(mainSheet, schema, targetDataRows);
   setupNewItemsSheetInternal(ss, schema);
+
+  // Активируем основной лист и удаляем пустой дефолтный Лист1 / Sheet1
+  ss.setActiveSheet(mainSheet);
+  removeEmptyDefaultSheet(ss, [cfg.MAIN_SHEET, cfg.NEW_SHEET]);
 
   ss.toast('Загружено товаров: ' + rows.length + ' шт.', '✓ Готово', 5);
   SpreadsheetApp.getUi().alert(
@@ -398,23 +437,39 @@ function pullCatalogFromSite() {
   );
 }
 
+function removeEmptyDefaultSheet(ss, keepNames) {
+  if (!ss.getSheets || !ss.deleteSheet) return;
+  const allSheets = ss.getSheets();
+  if (allSheets.length <= 1) return;
+  const defaultNames = ['Лист1', 'Sheet1'];
+  for (let i = 0; i < allSheets.length; i++) {
+    const sh = allSheets[i];
+    const name = sh.getName();
+    if (defaultNames.indexOf(name) !== -1 && keepNames.indexOf(name) === -1 && sh.getLastRow() === 0) {
+      ss.deleteSheet(sh);
+      break;
+    }
+  }
+}
+
 function formatMainSheet(sheet, schema, validationRows) {
   const specCols = schema.spec_columns || [];
   const totalCols = CORE_HEADERS.length + specCols.length + 1;
   const statusCol = totalCols;
 
-  // Цвета шапки: системные (ID, Ссылка, Статус) — серый сланец; редактируемые — синий
-  const lockedCols = [1, 5, statusCol];
-  for (let c = 1; c <= totalCols; c++) {
-    const isLocked = lockedCols.indexOf(c) !== -1;
-    sheet.getRange(1, c)
-      .setBackground(isLocked ? '#334155' : '#1E40AF')
-      .setFontColor('#FFFFFF')
-      .setFontWeight('bold')
-      .setHorizontalAlignment('center')
-      .setVerticalAlignment('middle')
-      .setWrap(true);
-  }
+  // Пакетное оформление шапки (4 RPC-вызова вместо поколоночного цикла)
+  sheet.getRange(1, 1, 1, totalCols)
+    .setBackground('#1E40AF')
+    .setFontColor('#FFFFFF')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setWrap(true);
+  // Системные колонки (ID, Ссылка, Статус) — серый сланец
+  sheet.getRange(1, 1).setBackground('#334155');
+  sheet.getRange(1, 5).setBackground('#334155');
+  sheet.getRange(1, statusCol).setBackground('#334155');
+
   sheet.setRowHeight(1, 34);
   sheet.setFrozenRows(1);
 
@@ -458,6 +513,10 @@ function setupNewItemsSheetInternal(ss, schema) {
     .concat(['Статус публикации']);
   const totalCols = headers.length;
 
+  const maxR = Math.max(sheet.getMaxRows ? sheet.getMaxRows() : 100, 2);
+  const maxC = Math.max(sheet.getMaxColumns ? sheet.getMaxColumns() : totalCols, totalCols);
+  sheet.getRange(1, 1, maxR, maxC).clearDataValidations();
+
   sheet.getRange(1, 1, 1, totalCols).setValues([headers]);
   sheet.getRange(1, 1, 1, totalCols)
     .setBackground('#1E40AF')
@@ -480,19 +539,21 @@ function setupNewItemsSheetInternal(ss, schema) {
   sheet.setColumnWidth(7, 140);
   sheet.setColumnWidth(totalCols, 240);
 
+  // Текстовый формат '@' для артикула и строковых характеристик, формат чисел для цен
+  sheet.getRange(2, 1, 100, 1).setNumberFormat('@');
+  sheet.getRange(2, 5, 100, 2).setNumberFormat('#,##0.##');
+  for (let i = 0; i < specCols.length; i++) {
+    if (specCols[i].property_type === 'S') {
+      sheet.getRange(2, 8 + i, 100, 1).setNumberFormat('@');
+    }
+  }
+
   applyCatalogValidations(sheet, schema, 2, 100, {
     sectionCol: 3,
     activeCol: 4,
     stockCol: 7,
     specStartCol: 8
   });
-
-  // Предзаполняем Активность и Наличие по умолчанию для первых 15 строк, если пусто
-  const defStock = (schema.stock_options && schema.stock_options[0]) ? schema.stock_options[0] : 'В наличии';
-  for (let r = 2; r <= 16; r++) {
-    if (!sheet.getRange(r, 4).getValue()) sheet.getRange(r, 4).setValue('Да');
-    if (!sheet.getRange(r, 7).getValue()) sheet.getRange(r, 7).setValue(defStock);
-  }
 }
 
 function applyCatalogValidations(sheet, schema, startRow, numRows, cols) {
@@ -537,24 +598,25 @@ function applyCatalogValidations(sheet, schema, startRow, numRows, cols) {
 // ============================================================================
 
 function buildItemPayloadFromMainRow(rowValues, schema) {
+  const cfg = getRuntimeConfig();
   const specCols = schema.spec_columns || [];
   const id = parseInt(rowValues[0], 10);
   const specs = {};
 
   for (let i = 0; i < specCols.length; i++) {
     const colIdx = 9 + i;
-    specs[specCols[i].code] = rowValues[colIdx] !== undefined ? rowValues[colIdx] : '';
+    specs[specCols[i].code] = normalizeCellValue(rowValues[colIdx], cfg.TIMEZONE);
   }
 
   return {
     id: (!id || isNaN(id)) ? 0 : id,
-    article: rowValues[1] !== undefined ? rowValues[1] : '',
-    name: String(rowValues[2] || '').trim(),
-    section: String(rowValues[3] || '').trim(),
-    active: String(rowValues[5] || 'Да').trim(),
-    price: rowValues[6] !== undefined ? rowValues[6] : '',
-    old_price: rowValues[7] !== undefined ? rowValues[7] : '',
-    in_stock: rowValues[8] !== undefined ? rowValues[8] : '',
+    article: normalizeCellValue(rowValues[1], cfg.TIMEZONE),
+    name: String(normalizeCellValue(rowValues[2], cfg.TIMEZONE)).trim(),
+    section: String(normalizeCellValue(rowValues[3], cfg.TIMEZONE)).trim(),
+    active: String(normalizeCellValue(rowValues[5], cfg.TIMEZONE) || 'Да').trim(),
+    price: normalizeCellValue(rowValues[6], cfg.TIMEZONE),
+    old_price: normalizeCellValue(rowValues[7], cfg.TIMEZONE),
+    in_stock: normalizeCellValue(rowValues[8], cfg.TIMEZONE),
     specs: specs
   };
 }
@@ -712,9 +774,10 @@ function publishNewItems() {
   const nowStr = Utilities.formatDate(new Date(), cfg.TIMEZONE, 'dd.MM.yyyy HH:mm:ss');
   let createdCount = 0;
 
+  const defStock = (schema.stock_options && schema.stock_options[0]) ? schema.stock_options[0] : 'В наличии';
   for (let i = 0; i < rowsData.length; i++) {
     const row = rowsData[i];
-    const name = String(row[1] || '').trim();
+    const name = String(normalizeCellValue(row[1], cfg.TIMEZONE)).trim();
     const status = String(row[newStatusCol - 1] || '');
     const targetRow = i + 2;
 
@@ -722,17 +785,18 @@ function publishNewItems() {
 
     const specs = {};
     for (let s = 0; s < specCols.length; s++) {
-      specs[specCols[s].code] = row[7 + s] !== undefined ? row[7 + s] : '';
+      specs[specCols[s].code] = normalizeCellValue(row[7 + s], cfg.TIMEZONE);
     }
 
+    const rawStock = normalizeCellValue(row[6], cfg.TIMEZONE);
     const payload = {
-      article: row[0] !== undefined ? row[0] : '',
+      article: normalizeCellValue(row[0], cfg.TIMEZONE),
       name: name,
-      section: String(row[2] || '').trim(),
-      active: String(row[3] || 'Да').trim(),
-      price: row[4] !== undefined ? row[4] : '',
-      old_price: row[5] !== undefined ? row[5] : '',
-      in_stock: row[6] !== undefined ? row[6] : '',
+      section: String(normalizeCellValue(row[2], cfg.TIMEZONE)).trim(),
+      active: String(normalizeCellValue(row[3], cfg.TIMEZONE) || 'Да').trim(),
+      price: normalizeCellValue(row[4], cfg.TIMEZONE),
+      old_price: normalizeCellValue(row[5], cfg.TIMEZONE),
+      in_stock: (rawStock === '' ? defStock : rawStock),
       specs: specs
     };
 
@@ -763,6 +827,7 @@ function publishNewItems() {
         mainRow.push('✓ Создан (' + nowStr + ')');
 
         const appendRow = mainSheet.getLastRow() + 1;
+        mainSheet.getRange(appendRow, 2).setNumberFormat('@');
         mainSheet.getRange(appendRow, 1, 1, mainTotalCols).setValues([mainRow]);
         createdCount++;
       } else {

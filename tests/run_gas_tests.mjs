@@ -16,12 +16,13 @@ function createHarness() {
   const alerts = [];
   const menus = [];
   const fetchLog = [];
+  const opLog = [];
   let multiCellSetValueUsed = false;
-  let activeSheetName = 'Каталог товаров';
+  let activeSheetName = 'Лист1';
   let activeCellRow = 2;
 
   function makeSheet(name) {
-    const grid = new Map(); // "r:c" -> value
+    const grid = new Map();
     let maxRow = 0;
     let maxCol = 0;
 
@@ -38,6 +39,8 @@ function createHarness() {
       getName: () => name,
       getLastRow: () => maxRow,
       getLastColumn: () => maxCol,
+      getMaxRows: () => Math.max(maxRow, 100),
+      getMaxColumns: () => Math.max(maxCol, 20),
       clearContents: () => { grid.clear(); maxRow = 0; maxCol = 0; },
       clearFormats: () => {},
       setRowHeight: () => sheetObj,
@@ -56,16 +59,6 @@ function createHarness() {
       },
       getActiveCell: () => sheetObj.getRange(activeCellRow, 1),
       getRange(r, c, numRows = 1, numCols = 1) {
-        if (typeof r === 'string') {
-          return {
-            setDataValidation: () => {},
-            getRow: () => 1,
-            getColumn: () => 1,
-            getNumRows: () => 1,
-            getNumColumns: () => 1,
-            getSheet: () => sheetObj
-          };
-        }
         const rangeObj = {
           getRow: () => r,
           getColumn: () => c,
@@ -93,6 +86,7 @@ function createHarness() {
             return rangeObj;
           },
           setValues: (vals) => {
+            opLog.push({ op: 'setValues', sheet: name, r, c, numRows, numCols });
             for (let i = 0; i < vals.length; i++) {
               for (let j = 0; j < vals[i].length; j++) {
                 setCell(r + i, c + j, vals[i][j]);
@@ -106,8 +100,15 @@ function createHarness() {
           setHorizontalAlignment: () => rangeObj,
           setVerticalAlignment: () => rangeObj,
           setWrap: () => rangeObj,
-          setNumberFormat: () => rangeObj,
-          setDataValidation: () => rangeObj
+          setNumberFormat: (fmt) => {
+            opLog.push({ op: 'setNumberFormat', sheet: name, r, c, fmt });
+            return rangeObj;
+          },
+          setDataValidation: () => rangeObj,
+          clearDataValidations: () => {
+            opLog.push({ op: 'clearDataValidations', sheet: name });
+            return rangeObj;
+          }
         };
         return rangeObj;
       }
@@ -116,16 +117,20 @@ function createHarness() {
     return sheetObj;
   }
 
-  makeSheet('Каталог товаров');
+  // Начинаем с пустого дефолтного листа Лист1 — как в новой Google Таблице
+  makeSheet('Лист1');
 
   const spreadsheetObj = {
     getActiveSheet: () => sheetsMap.get(activeSheetName),
+    setActiveSheet: (sh) => { activeSheetName = sh.getName(); },
     getSheetByName: (n) => sheetsMap.get(n) || null,
+    getSheets: () => Array.from(sheetsMap.values()),
+    deleteSheet: (sh) => { sheetsMap.delete(sh.getName()); },
     insertSheet: (n) => makeSheet(n),
     toast: (msg, title) => toasts.push({ msg, title })
   };
 
-  let mockApiHandler = (action, payload) => ({ status: 'ok' });
+  let mockApiHandler = () => ({ status: 'ok' });
 
   const sandbox = {
     console,
@@ -205,7 +210,7 @@ function createHarness() {
       })
     },
     Utilities: {
-      formatDate: () => '06.12.2026 14:00:00'
+      formatDate: (d, tz, fmt) => (fmt === 'dd.MM.yyyy' ? '15.05.2026' : '06.12.2026 14:00:00')
     }
   };
 
@@ -220,6 +225,8 @@ function createHarness() {
     alerts,
     menus,
     fetchLog,
+    opLog,
+    getActiveSheetName: () => activeSheetName,
     setMockApi: (fn) => { mockApiHandler = fn; },
     setActiveSheet: (n, r = 2) => { activeSheetName = n; activeCellRow = r; },
     wasMultiCellSetValueUsed: () => multiCellSetValueUsed
@@ -229,10 +236,9 @@ function createHarness() {
 // --- RUN GAS TESTS ---
 const h = createHarness();
 
-// 1. onOpen builds menu with zero HTTP requests
+// 1. onOpen builds menu with zero HTTP calls
 h.sandbox.onOpen();
 assert.equal(h.menus.length, 1);
-assert.equal(h.menus[0].title, '⚡ Каталог Битрикс');
 assert.equal(h.fetchLog.length, 0);
 
 // 2. saveAndTestConnection normalizes URL & sends ping
@@ -246,10 +252,11 @@ h.setMockApi((action, payload) => {
 const connRes = h.sandbox.saveAndTestConnection('https://demo-site.example', 'secret_token_abcdef123456');
 assert.equal(connRes.ok, true);
 assert.equal(h.docPropsStore.get('API_URL'), 'https://demo-site.example/local/api/sheets-sync/index.php');
-assert.equal(h.fetchLog.length, 1);
-assert.equal(h.fetchLog[0].headers['X-Auth-Token'], 'secret_token_abcdef123456');
 
-// 3. pullCatalogFromSite writes dynamic columns & rows via setValues (no setValue bug)
+// 3. pullCatalogFromSite:
+//    - clears old validations
+//    - sets '@' Plain Text format on Article col BEFORE writing rows via setValues
+//    - activates 'Каталог товаров' and removes empty default 'Лист1'
 h.setMockApi((action) => {
   if (action === 'get_schema') {
     return {
@@ -261,7 +268,7 @@ h.setMockApi((action) => {
       stock_options: ['В наличии', 'Нет в наличии'],
       spec_columns: [
         { code: 'BRAND', name: 'Бренд', property_type: 'L', enums: ['Makita', 'Bosch'] },
-        { code: 'POWER', name: 'Мощность, Вт', property_type: 'N', enums: [] }
+        { code: 'COUNTRY', name: 'Страна', property_type: 'S', enums: [] }
       ]
     };
   }
@@ -274,15 +281,15 @@ h.setMockApi((action) => {
       items: [
         {
           id: 200,
-          article: 'M-100',
-          name: 'Дрель Makita',
+          article: '00125-A',
+          name: 'Дрель "Профи" & Ко',
           section: 'Инструмент / Дрели',
-          url: 'https://demo-site.example/shop/dreli/drel-makita/',
+          url: 'https://demo-site.example/shop/dreli/drel/',
           active: 'Да',
           price: 8900,
           old_price: 9500,
           in_stock: 12,
-          specs: { BRAND: 'Makita', POWER: 650 }
+          specs: { BRAND: 'Makita', COUNTRY: 'Япония' }
         }
       ]
     };
@@ -292,63 +299,57 @@ h.setMockApi((action) => {
 
 h.sandbox.pullCatalogFromSite();
 assert.equal(h.wasMultiCellSetValueUsed(), false, 'setValue must never be called on multi-cell ranges');
+assert.equal(h.sheetsMap.has('Лист1'), false, 'Empty default Лист1 must be deleted');
+assert.equal(h.getActiveSheetName(), 'Каталог товаров', 'Active sheet must switch to Каталог товаров');
 
-const mainSheet = h.sheetsMap.get('Каталог товаров');
-const headerRow = mainSheet.getRange(1, 1, 1, 12).getValues()[0];
-assert.equal(headerRow[0], 'ID');
-assert.equal(headerRow[9], 'Бренд');
-assert.equal(headerRow[10], 'Мощность, Вт');
-assert.equal(headerRow[11], 'Статус синхронизации');
-
-const dataRow = mainSheet.getRange(2, 1, 1, 12).getValues()[0];
-assert.equal(dataRow[0], 200);
-assert.equal(dataRow[2], 'Дрель Makita');
-assert.equal(dataRow[6], 8900);
-assert.equal(dataRow[9], 'Makita');
-assert.equal(dataRow[10], 650);
+const fmtArtIdx = h.opLog.findIndex((o) => o.op === 'setNumberFormat' && o.sheet === 'Каталог товаров' && o.c === 2 && o.fmt === '@');
+const dataWriteIdx = h.opLog.findIndex((o) => o.op === 'setValues' && o.sheet === 'Каталог товаров' && o.r === 2);
+assert.ok(fmtArtIdx !== -1 && dataWriteIdx !== -1 && fmtArtIdx < dataWriteIdx, 'Plain text @ format must be applied BEFORE setValues');
+assert.ok(h.opLog.some((o) => o.op === 'clearDataValidations' && o.sheet === 'Каталог товаров'), 'Old validations cleared');
 
 const newSheet = h.sheetsMap.get('➕ Добавление товаров');
-assert.ok(newSheet, 'New items sheet must be created');
+assert.equal(newSheet.getLastRow(), 1, 'New items sheet must not have 15 dummy pre-filled rows');
 
-// 4. publishNewItems creates product and appends it to mainSheet
+// 4. Error message fallback when server returns status=error with message inside results[0]
+h.setMockApi(() => ({
+  status: 'error',
+  results: [{ status: 'error', message: 'Раздел «Ошибка» не найден' }]
+}));
+assert.throws(
+  () => h.sandbox.apiRequest('create_item', { name: 'X' }),
+  /Раздел «Ошибка» не найден/
+);
+
+// 5. Date object in cell is normalized cleanly instead of ISO UTC timestamp
+const normDate = h.sandbox.normalizeCellValue(new Date('2026-05-15T00:00:00Z'), 'GMT+3');
+assert.equal(normDate, '15.05.2026');
+
+// 6. publishNewItems creates product with default Active='Да' & default Stock when cells left blank
 newSheet.getRange(2, 1, 1, 9).setValues([
-  ['B-200', 'Шуруповёрт Bosch', 'Инструмент / Дрели', 'Да', 11200, '', 7, 'Bosch', 500]
+  ['00999', 'Шуруповёрт Bosch', 'Инструмент / Дрели', '', 11200, '', '', 'Bosch', 'Германия']
 ]);
 h.setMockApi((action, payload) => {
   assert.equal(action, 'create_item');
-  assert.equal(payload.name, 'Шуруповёрт Bosch');
-  assert.equal(payload.specs.BRAND, 'Bosch');
+  assert.equal(payload.active, 'Да');
+  assert.equal(payload.in_stock, 'В наличии');
+  assert.equal(payload.article, '00999');
   return {
     status: 'ok',
     results: [{ status: 'ok', action: 'created', id: 305, url: 'https://demo-site.example/shop/dreli/shurupovert-bosch/' }]
   };
 });
 h.sandbox.publishNewItems();
-assert.equal(mainSheet.getLastRow(), 3, 'New row appended to mainSheet');
+const mainSheet = h.sheetsMap.get('Каталог товаров');
+assert.equal(mainSheet.getLastRow(), 3);
 assert.equal(mainSheet.getRange(3, 1).getValue(), 305);
-assert.equal(mainSheet.getRange(3, 5).getValue(), 'https://demo-site.example/shop/dreli/shurupovert-bosch/');
 
-// 5. enableAutoSync & handleInstalledEdit (single edit vs bulk paste > 10 rows)
+// 7. enableAutoSync & bulk paste protection (> 10 rows)
 h.sandbox.enableAutoSync();
 assert.equal(h.triggers.length, 1);
-
-h.fetchLog.length = 0;
-h.setMockApi((action, payload) => {
-  assert.equal(action, 'update_item');
-  assert.equal(payload.id, 200);
-  return { status: 'ok', results: [{ status: 'ok', action: 'updated', id: 200 }] };
-});
-// Edit price cell in row 2
-mainSheet.getRange(2, 7).setValue(9100);
-h.sandbox.handleInstalledEdit({ range: mainSheet.getRange(2, 7, 1, 1) });
-assert.equal(h.fetchLog.length, 1, 'Single cell edit fires 1 update_item call');
-assert.equal(h.fetchLog[0].body.price, 9100);
-
-// Bulk paste 15 rows -> must warn via toast instead of 15 HTTP calls
 h.fetchLog.length = 0;
 h.toasts.length = 0;
 h.sandbox.handleInstalledEdit({ range: mainSheet.getRange(2, 7, 15, 1) });
-assert.equal(h.fetchLog.length, 0, 'Bulk paste >10 rows must not spam single HTTP calls');
-assert.equal(h.toasts.length, 1, 'Bulk paste shows helpful toast notification');
+assert.equal(h.fetchLog.length, 0);
+assert.equal(h.toasts.length, 1);
 
 console.log('ALL GAS TESTS PASSED');

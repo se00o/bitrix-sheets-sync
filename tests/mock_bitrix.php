@@ -2,7 +2,11 @@
 declare(strict_types=1);
 
 /**
- * Офлайн-мок ядра 1С-Битрикс (D7 + legacy API) для интеграционных автотестов.
+ * Офлайн-мок ядра 1С-Битрикс (D7 + legacy API), воспроизводящий реальные особенности:
+ * - обязательность CHECK_PERMISSIONS => 'N' при анонимном вебхуке;
+ * - HTML-экранирование NAME / VALUE (сырые значения в ~NAME / ~VALUE);
+ * - регистрозависимость CODE в SetPropertyValuesEx (запись по числовому ID работает всегда);
+ * - очистка свойств при пустой строке / false.
  */
 
 namespace {
@@ -56,13 +60,14 @@ namespace {
                 102 => ['ID' => 102, 'IBLOCK_ID' => 5, 'CODE' => 'PRICE', 'NAME' => 'Цена', 'PROPERTY_TYPE' => 'N', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
                 103 => ['ID' => 103, 'IBLOCK_ID' => 5, 'CODE' => 'OLD_PRICE', 'NAME' => 'Старая цена', 'PROPERTY_TYPE' => 'N', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
                 104 => ['ID' => 104, 'IBLOCK_ID' => 5, 'CODE' => 'IN_STOCK', 'NAME' => 'Наличие', 'PROPERTY_TYPE' => 'L', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
-                105 => ['ID' => 105, 'IBLOCK_ID' => 5, 'CODE' => 'BRAND', 'NAME' => 'Производитель', 'PROPERTY_TYPE' => 'L', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
+                105 => ['ID' => 105, 'IBLOCK_ID' => 5, 'CODE' => 'Brand', 'NAME' => 'Производитель', 'PROPERTY_TYPE' => 'L', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
                 106 => ['ID' => 106, 'IBLOCK_ID' => 5, 'CODE' => 'WEIGHT', 'NAME' => 'Вес, кг', 'PROPERTY_TYPE' => 'N', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
                 107 => ['ID' => 107, 'IBLOCK_ID' => 5, 'CODE' => 'MORE_PHOTO', 'NAME' => 'Фото', 'PROPERTY_TYPE' => 'F', 'MULTIPLE' => 'Y', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
 
-                201 => ['ID' => 201, 'IBLOCK_ID' => 7, 'CODE' => 'ARTNUMBER', 'NAME' => 'Артикул', 'PROPERTY_TYPE' => 'S', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
+                // Смешанный регистр кодов свойств (artNumber, Brand) — проверка реальной регистрозависимости Битрикса
+                201 => ['ID' => 201, 'IBLOCK_ID' => 7, 'CODE' => 'artNumber', 'NAME' => 'Артикул', 'PROPERTY_TYPE' => 'S', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
                 202 => ['ID' => 202, 'IBLOCK_ID' => 7, 'CODE' => 'OLD_PRICE', 'NAME' => 'Старая цена', 'PROPERTY_TYPE' => 'N', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
-                203 => ['ID' => 203, 'IBLOCK_ID' => 7, 'CODE' => 'BRAND', 'NAME' => 'Бренд', 'PROPERTY_TYPE' => 'L', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
+                203 => ['ID' => 203, 'IBLOCK_ID' => 7, 'CODE' => 'Brand', 'NAME' => 'Бренд', 'PROPERTY_TYPE' => 'L', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
                 204 => ['ID' => 204, 'IBLOCK_ID' => 7, 'CODE' => 'POWER', 'NAME' => 'Мощность, Вт', 'PROPERTY_TYPE' => 'N', 'MULTIPLE' => 'N', 'ACTIVE' => 'Y', 'USER_TYPE' => ''],
             ];
 
@@ -70,7 +75,7 @@ namespace {
                 1 => ['ID' => 1, 'PROPERTY_ID' => 104, 'VALUE' => 'В наличии', 'XML_ID' => 'Y'],
                 2 => ['ID' => 2, 'PROPERTY_ID' => 104, 'VALUE' => 'Нет в наличии', 'XML_ID' => 'N'],
                 3 => ['ID' => 3, 'PROPERTY_ID' => 104, 'VALUE' => 'Под заказ', 'XML_ID' => 'O'],
-                4 => ['ID' => 4, 'PROPERTY_ID' => 105, 'VALUE' => 'Omron', 'XML_ID' => 'omron'],
+                4 => ['ID' => 4, 'PROPERTY_ID' => 105, 'VALUE' => 'Omron & Co', 'XML_ID' => 'omron'],
                 5 => ['ID' => 5, 'PROPERTY_ID' => 203, 'VALUE' => 'Makita', 'XML_ID' => 'makita'],
                 6 => ['ID' => 6, 'PROPERTY_ID' => 203, 'VALUE' => 'Bosch', 'XML_ID' => 'bosch'],
             ];
@@ -80,8 +85,8 @@ namespace {
                     'ID' => 100,
                     'IBLOCK_ID' => 5,
                     'IBLOCK_SECTION_ID' => 11,
-                    'NAME' => 'Датчик давления P-10',
-                    'CODE' => 'datchik-davleniya-p-10',
+                    'NAME' => 'Датчик "Люкс" & P-10',
+                    'CODE' => 'datchik-lyuks-p-10',
                     'ACTIVE' => 'Y',
                     'DETAIL_PAGE_URL' => '/catalog/#SECTION_CODE#/#ELEMENT_CODE#/',
                 ],
@@ -96,20 +101,21 @@ namespace {
                 ],
             ];
 
+            // Храним значения свойств по числовому PROPERTY_ID (как в БД b_iblock_element_property)
             self::$elementProps = [
                 100 => [
-                    'ARTICLE' => 'P-10-001',
-                    'PRICE' => 4500,
-                    'OLD_PRICE' => 5200,
-                    'IN_STOCK' => 1,
-                    'BRAND' => 4,
-                    'WEIGHT' => 0.35,
+                    101 => '00100-A',
+                    102 => 4500,
+                    103 => 5200,
+                    104 => 1,
+                    105 => 4,
+                    106 => 0.35,
                 ],
                 200 => [
-                    'ARTNUMBER' => 'HR2470',
-                    'OLD_PRICE' => 16900,
-                    'BRAND' => 5,
-                    'POWER' => 780,
+                    201 => 'HR2470',
+                    202 => 16900,
+                    203 => 5,
+                    204 => 780,
                 ],
             ];
 
@@ -143,12 +149,22 @@ namespace {
 
         public function GetNext()
         {
-            return $this->Fetch();
+            $row = $this->Fetch();
+            if ($row === false) {
+                return false;
+            }
+            // Воспроизводим поведение реального CIBlockResult::GetNext(): ~поля сырые, обычные — экранированы
+            $out = [];
+            foreach ($row as $k => $v) {
+                $out['~' . $k] = $v;
+                $out[$k] = is_string($v) ? htmlspecialchars($v, ENT_QUOTES, 'UTF-8') : $v;
+            }
+            return $out;
         }
 
         public function GetNextElement()
         {
-            $row = $this->Fetch();
+            $row = $this->GetNext();
             if ($row === false) {
                 return false;
             }
@@ -177,23 +193,30 @@ namespace {
             $rawProps = MockBitrixStore::$elementProps[$elemId] ?? [];
             $out = [];
 
-            foreach (MockBitrixStore::$properties as $prop) {
+            foreach (MockBitrixStore::$properties as $propId => $prop) {
                 if ((int)$prop['IBLOCK_ID'] !== $iblockId) {
                     continue;
                 }
-                $code = $prop['CODE'];
-                $val = $rawProps[$code] ?? '';
+                $exactCode = $prop['CODE'];
+                $rawVal = $rawProps[$propId] ?? '';
 
-                if ($prop['PROPERTY_TYPE'] === 'L' && $val !== '' && is_numeric($val)) {
-                    $enumId = (int)$val;
-                    $val = MockBitrixStore::$enums[$enumId]['VALUE'] ?? '';
+                if ($prop['PROPERTY_TYPE'] === 'L' && $rawVal !== '' && is_numeric($rawVal)) {
+                    $enumId = (int)$rawVal;
+                    $rawVal = MockBitrixStore::$enums[$enumId]['VALUE'] ?? '';
                 }
 
-                $out[$code] = [
-                    'ID' => $prop['ID'],
-                    'CODE' => $code,
+                $displayVal = is_string($rawVal) ? htmlspecialchars($rawVal, ENT_QUOTES, 'UTF-8') : $rawVal;
+                if ($prop['PROPERTY_TYPE'] === 'N' && is_numeric($rawVal)) {
+                    // В реальном Bitrix NumberFormat может форматировать число с пробелом
+                    $displayVal = number_format((float)$rawVal, 0, '.', ' ');
+                }
+
+                $out[$exactCode] = [
+                    'ID' => $propId,
+                    'CODE' => $exactCode,
                     'PROPERTY_TYPE' => $prop['PROPERTY_TYPE'],
-                    'VALUE' => $val,
+                    '~VALUE' => $rawVal,
+                    'VALUE' => $displayVal,
                 ];
             }
             return $out;
@@ -204,6 +227,10 @@ namespace {
     {
         public static function GetList(array $order = [], array $filter = []): MockDBResult
         {
+            // В реальном Bitrix при анонимном запросе без CHECK_PERMISSIONS => 'N' закрытые ИБ не возвращаются
+            if (($filter['CHECK_PERMISSIONS'] ?? 'Y') !== 'N') {
+                return new MockDBResult([]);
+            }
             $rows = [];
             foreach (MockBitrixStore::$iblocks as $ib) {
                 if (isset($filter['ID']) && (int)$ib['ID'] !== (int)$filter['ID']) {
@@ -218,7 +245,7 @@ namespace {
         {
             $secId = (int)($fields['IBLOCK_SECTION_ID'] ?? 0);
             $secCode = MockBitrixStore::$sections[$secId]['CODE'] ?? 'root';
-            $elCode = (string)($fields['CODE'] ?? '');
+            $elCode = (string)($fields['~CODE'] ?? $fields['CODE'] ?? '');
             return str_replace(['#SECTION_CODE#', '#ELEMENT_CODE#'], [$secCode, $elCode], $url);
         }
     }
@@ -229,6 +256,9 @@ namespace {
 
         public static function GetList(array $order = [], array $filter = [], $inc = false, array $select = []): MockDBResult
         {
+            if (($filter['CHECK_PERMISSIONS'] ?? 'Y') !== 'N') {
+                return new MockDBResult([]);
+            }
             $rows = [];
             foreach (MockBitrixStore::$sections as $sec) {
                 if (isset($filter['IBLOCK_ID']) && (int)$sec['IBLOCK_ID'] !== (int)$filter['IBLOCK_ID']) {
@@ -242,6 +272,9 @@ namespace {
 
         public static function GetCount(array $filter = []): int
         {
+            if (($filter['CHECK_PERMISSIONS'] ?? 'Y') !== 'N') {
+                return 0;
+            }
             $count = 0;
             foreach (MockBitrixStore::$sections as $sec) {
                 if (isset($filter['IBLOCK_ID']) && (int)$sec['IBLOCK_ID'] !== (int)$filter['IBLOCK_ID']) {
@@ -355,6 +388,10 @@ namespace {
 
         public function Add(array $fields): int
         {
+            if (trim((string)($fields['NAME'] ?? '')) === '') {
+                $this->LAST_ERROR = 'Не введено название.<br>';
+                return 0;
+            }
             $id = ++MockBitrixStore::$nextId;
             $ibId = (int)$fields['IBLOCK_ID'];
             $urlTpl = $ibId === 7 ? '/shop/#SECTION_CODE#/#ELEMENT_CODE#/' : '/catalog/#SECTION_CODE#/#ELEMENT_CODE#/';
@@ -373,7 +410,7 @@ namespace {
         public function Update(int $id, array $fields): bool
         {
             if (!isset(MockBitrixStore::$elements[$id])) {
-                $this->LAST_ERROR = 'Element not found';
+                $this->LAST_ERROR = 'Element not found<br>';
                 return false;
             }
             MockBitrixStore::$elements[$id] = array_merge(MockBitrixStore::$elements[$id], $fields);
@@ -394,8 +431,31 @@ namespace {
             if (!isset(MockBitrixStore::$elementProps[$elementId])) {
                 MockBitrixStore::$elementProps[$elementId] = [];
             }
-            foreach ($props as $code => $val) {
-                MockBitrixStore::$elementProps[$elementId][$code] = $val;
+
+            // Строим регистрозависимую карту CODE -> ID как в реальном Bitrix iblockelement.php!
+            $codeToId = [];
+            foreach (MockBitrixStore::$properties as $pid => $p) {
+                if ((int)$p['IBLOCK_ID'] === $iblockId) {
+                    $codeToId[$p['CODE']] = $pid;
+                }
+            }
+
+            foreach ($props as $key => $val) {
+                $propId = 0;
+                if (is_string($key) && array_key_exists($key, $codeToId)) {
+                    $propId = $codeToId[$key];
+                } elseif (is_numeric($key) && isset(MockBitrixStore::$properties[(int)$key])) {
+                    $propId = (int)$key;
+                }
+                if ($propId <= 0) {
+                    continue; // В реальном Bitrix неверный регистр CODE молча пропускается!
+                }
+
+                if ($val === '' || $val === false) {
+                    unset(MockBitrixStore::$elementProps[$elementId][$propId]);
+                } else {
+                    MockBitrixStore::$elementProps[$elementId][$propId] = $val;
+                }
             }
         }
     }
