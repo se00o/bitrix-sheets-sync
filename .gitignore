@@ -1,0 +1,13 @@
+# Секретный конфиг пользователя никогда не должен попадать в репозиторий
+bitrix/local/api/sheets-sync/config.php
+local/api/sheets-sync/config.php
+/config.php
+
+# Временные файлы и логи
+temp/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+.env
+.env.*
